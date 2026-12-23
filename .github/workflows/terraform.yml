@@ -1,0 +1,101 @@
+name: terraform (foundation)
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - "foundation/**"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [develop]
+    paths:
+      - "foundation/**"
+      - ".github/workflows/terraform.yml"
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  TERRAFORM_VERSION: "1.17.3"
+  AWS_REGION: eu-north-1
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+
+defaults:
+  run:
+    working-directory: foundation
+
+jobs:
+  plan:
+    name: Plan foundation
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: terraform-plan-epm-demo/terraform.tfstate-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_TF_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Format
+        run: terraform fmt -check -recursive -diff
+
+      - name: Init
+        run: terraform init
+
+      - name: Validate
+        run: terraform validate -no-color
+
+      - name: Plan
+        run: terraform plan -lock=false -no-color -out=tfplan
+
+      - name: Summarize plan
+        run: |
+          {
+            echo "### Foundation plan"
+            terraform show -no-color tfplan | grep -E '^(Plan:|No changes\.)' || echo "No plan summary line found"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    name: Apply foundation
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: terraform-apply-epm-demo/terraform.tfstate
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_TF_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Format
+        run: terraform fmt -check -recursive -diff
+
+      - name: Init
+        run: terraform init
+
+      - name: Validate
+        run: terraform validate -no-color
+
+      - name: Apply
+        run: terraform apply -auto-approve -lock-timeout=5m -no-color
